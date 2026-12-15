@@ -1,0 +1,98 @@
+name: Publish signed APT repository
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: ['Build Podman LTS for Trixie']
+    types: [completed]
+
+permissions:
+  contents: read
+concurrency:
+  group: apt-trixie
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main'))
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Find latest published package revision
+        id: version
+        run: |
+          set -euo pipefail
+          tag=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' |
+            grep -Ex 'v5\.8\.[0-9]+-trixie\.[0-9]+' | sort -V | tail -1)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Prepare flat repository
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y apt-utils dpkg-dev
+          mkdir archive
+          cd archive
+          gh release download "$TAG" -p '*.deb' -p SHA256SUMS
+          for arch in amd64 arm64; do
+            packages=(podman_*_"$arch".deb)
+            version="${TAG#v}"
+            expected="${version%-trixie.*}-${version##*.}~deb13u1"
+            test "${#packages[@]}" = 1
+            digest=$(awk -v suffix="_$arch.deb" 'substr($2,length($2)-length(suffix)+1)==suffix {print $1}' SHA256SUMS)
+            [[ $digest =~ ^[0-9a-f]{64}$ ]]
+            printf '%s  %s\n' "$digest" "${packages[0]}" | sha256sum --check
+            test "$(dpkg-deb -f "${packages[0]}" Package)" = podman
+            test "$(dpkg-deb -f "${packages[0]}" Architecture)" = "$arch"
+            test "$(dpkg-deb -f "${packages[0]}" Version)" = "$expected"
+            # Use URL-safe versioned asset names independent of Debian's filename.
+            mv "${packages[0]}" "podman-$TAG-$arch.deb"
+          done
+          rm SHA256SUMS
+          dpkg-scanpackages --multiversion . /dev/null > Packages
+          gzip -9nc Packages > Packages.gz
+          apt-ftparchive -o APT::FTPArchive::Release::Origin=hex1r0 \
+            -o APT::FTPArchive::Release::Label=Podman-LTS \
+            -o 'APT::FTPArchive::Release::Architectures=amd64 arm64' release . > ../Release
+          mv ../Release .
+      - name: Sign repository metadata
+        working-directory: archive
+        env:
+          SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          : "${SIGNING_KEY:?Configure the APT_SIGNING_KEY repository secret first}"
+          export GNUPGHOME=$(mktemp -d)
+          trap 'gpgconf --kill all; rm -rf "$GNUPGHOME"' EXIT
+          printf '%s\n' "$SIGNING_KEY" | gpg --batch --import
+          unset SIGNING_KEY
+          gpg --batch --digest-algo SHA256 --clearsign -o InRelease Release
+          gpg --export-options export-minimal --export > archive-keyring.gpg
+          gpgv --keyring "$PWD/archive-keyring.gpg" InRelease
+          {
+            echo 'Types: deb'
+            echo "URIs: https://github.com/$GH_REPO/releases/download/apt-trixie/"
+            echo 'Suites: ./'
+            echo 'Architectures: amd64 arm64'
+            echo 'Signed-By:'
+            gpg --armor --export-options export-minimal --export | sed 's/^$/./;s/^/ /'
+          } > podman-lts.sources
+      - name: Publish packages then signed index
+        working-directory: archive
+        run: |
+          set -euo pipefail
+          channel=apt-trixie
+          if ! gh release view "$channel" >/dev/null 2>&1; then
+            gh release create "$channel" --draft --target "$GITHUB_SHA" \
+              --title 'Debian Trixie APT repository' --notes 'Signed Podman 5.8.x package archive.'
+          fi
+          gh release upload "$channel" ./*.deb Packages Packages.gz podman-lts.sources --clobber
+          gh release upload "$channel" InRelease --clobber
+          if [[ $(gh release view "$channel" --json isDraft -q .isDraft) == true ]]; then
+            gh release edit "$channel" --draft=false --latest=false
+          fi
