@@ -2,9 +2,23 @@
 
 This repository packages Podman for `amd64` and `arm64`. Installing it upgrades Debian’s existing `podman` package in place.
 
+## Install a single release
+
+Check your architecture with `dpkg --print-architecture`. From the same [versioned release](https://github.com/hex1r0/debian-trixie-podman-lts/releases/latest), download the matching `.deb` and `SHA256SUMS` into an empty directory. Run these commands there.
+
+```sh
+arch=$(dpkg --print-architecture)
+digest=$(awk -v suffix="_$arch.deb" 'substr($2,length($2)-length(suffix)+1)==suffix {print $1}' SHA256SUMS)
+printf '%s  %s\n' "$digest" ./podman_*_"$arch".deb | sha256sum --check &&
+  sudo apt install ./podman_*_"$(dpkg --print-architecture)".deb &&
+  podman --version
+```
+
 ## Install with APT
 
-Run this once on each Trixie host. The `.sources` file includes the repository’s public signing key.
+First check that the [APT release](https://github.com/hex1r0/debian-trixie-podman-lts/releases/tag/apt-trixie) contains `podman-lts.sources`. A 404 means the archive has not been published. In that case, install the release package above or complete the maintainer setup below.
+
+Once the APT release is available, run this on each Trixie host. The `.sources` file includes the repository’s public signing key.
 
 ```sh
 curl -fsSL https://github.com/hex1r0/debian-trixie-podman-lts/releases/download/apt-trixie/podman-lts.sources -o podman-lts.sources &&
@@ -14,17 +28,7 @@ curl -fsSL https://github.com/hex1r0/debian-trixie-podman-lts/releases/download/
   podman --version
 ```
 
-Future 5.8.x updates arrive through your usual `sudo apt update && sudo apt upgrade`. If the download returns **404**, use a release package below until the maintainer publishes the APT repository.
-
-## Install a single release
-
-Check your architecture with `dpkg --print-architecture`. From the same [versioned release](https://github.com/hex1r0/debian-trixie-podman-lts/releases/latest), download the matching `.deb` and `SHA256SUMS` into an empty directory. Run these commands there.
-
-```sh
-sha256sum --check --ignore-missing SHA256SUMS &&
-  sudo apt install ./podman_*_"$(dpkg --print-architecture)".deb &&
-  podman --version
-```
+Future 5.8.x updates arrive through your usual `sudo apt update && sudo apt upgrade`.
 
 ## Maintainer setup
 
