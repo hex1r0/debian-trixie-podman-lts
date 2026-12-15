@@ -1,0 +1,92 @@
+name: Build Podman LTS for Trixie
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release.yml', 'scripts/**', 'packaging/**']
+  schedule:
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: trixie-podman-release
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      commit: ${{ steps.version.outputs.commit }}
+      release: ${{ steps.version.outputs.release }}
+      build: ${{ steps.version.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/resolve.sh
+
+  build:
+    needs: resolve
+    if: needs.resolve.outputs.build == 'true'
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    env:
+      TAG: ${{ needs.resolve.outputs.tag }}
+      COMMIT: ${{ needs.resolve.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build native Debian package
+        run: |
+          docker run --rm -e TAG -e COMMIT -v "$PWD:/src" -w /src \
+            golang:1.26-trixie bash scripts/build.sh
+      - name: Install on clean Trixie and run a rootless container
+        run: |
+          docker run --rm --privileged -e TAG -v "$PWD/dist:/dist:ro" \
+            -v "$PWD/scripts:/scripts:ro" debian:trixie bash /scripts/smoke.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb-${{ matrix.arch }}
+          path: dist/*.deb
+          if-no-files-found: error
+
+  publish:
+    needs: [resolve, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: deb-*
+          merge-multiple: true
+          path: dist
+      - name: Publish tested packages
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE: ${{ needs.resolve.outputs.release }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          COMMIT: ${{ needs.resolve.outputs.commit }}
+        run: |
+          set -euo pipefail
+          sha256sum podman_*_amd64.deb podman_*_arm64.deb > SHA256SUMS
+          if ! gh release view "$RELEASE" >/dev/null 2>&1; then
+            gh release create "$RELEASE" --draft --target "$GITHUB_SHA" \
+              --title "Podman $TAG for Debian 13" --notes "Upstream commit: $COMMIT"
+          fi
+          test "$(gh release view "$RELEASE" --json isDraft --jq .isDraft)" = true
+          gh release upload "$RELEASE" ./*.deb SHA256SUMS --clobber
+          gh release edit "$RELEASE" --draft=false

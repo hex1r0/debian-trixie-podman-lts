@@ -1,0 +1,12 @@
+Source: podman
+Section: admin
+Priority: optional
+Maintainer: hex1r0 <1162240+hex1r0@users.noreply.github.com>
+Standards-Version: 4.7.2
+
+Package: podman
+Architecture: any
+Depends: ${shlibs:Depends}, conmon, crun | runc, golang-github-containers-common, netavark, aardvark-dns, passwd, uidmap, passt
+Recommends: ca-certificates, catatonit, dbus-user-session, fuse-overlayfs
+Description: Podman container engine for Debian Trixie
+ Manage OCI containers and pods, including rootless workloads and Quadlet units.
