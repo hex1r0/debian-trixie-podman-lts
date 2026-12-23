@@ -1,9 +1,7 @@
 name: Publish signed APT repository
 on:
+  # Also dispatched by release.yml after it publishes a new package release.
   workflow_dispatch:
-  workflow_run:
-    workflows: ['Build Podman LTS for Trixie']
-    types: [completed]
 
 permissions:
   contents: read
@@ -13,7 +11,7 @@ concurrency:
 
 jobs:
   publish:
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main'))
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
